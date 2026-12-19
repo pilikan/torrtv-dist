@@ -1,0 +1,52 @@
+name: Search index
+
+# Runs in the dist repo (public: its Actions minutes are free), where build.yml of TorrTVApp puts this file and the
+# script on every release. Rebuilds the titles of HDRezka for the app's typo-tolerant search (web/search-index.js)
+# every hour from the site's sitemap and keeps them in the "index" branch, served raw. A branch of its own: releases
+# force-push "main", and two pushes to one branch would fail each other.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/make_search_index.py, .github/make_logos.py, .github/workflows/search-index.yml]
+
+concurrency:
+  group: search-index
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github
+
+      - name: Build the index
+        run: python3 .github/make_search_index.py --out "$RUNNER_TEMP/search-index.txt"
+
+      # Channel logos by name for the TV screen (web/tv.js). A failed build keeps the last map: the branch is rewritten.
+      - name: Build the channel logos
+        run: |
+          python3 .github/make_logos.py --out "$RUNNER_TEMP/logos.json" \
+            || curl -sfL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/index/logos.json" -o "$RUNNER_TEMP/logos.json" \
+            || true
+
+      - name: Publish to the index branch
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out"
+          git init -q -b index
+          cp "$RUNNER_TEMP/search-index.txt" .
+          if [ -s "$RUNNER_TEMP/logos.json" ]; then cp "$RUNNER_TEMP/logos.json" .; fi
+          git add -A
+          git -c user.name=torrtv-ci -c user.email=torrtv-ci@users.noreply.github.com commit -q -m "search index: $(head -1 search-index.txt)"
+          # One commit, no history: the file is 2.7 MB and only the newest one is of use.
+          git push -q --force "https://x-access-token:$TOKEN@github.com/$GITHUB_REPOSITORY.git" index
